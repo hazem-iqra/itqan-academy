@@ -1,0 +1,39 @@
+name: Publish verified Itqan 6.8.9 APK
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency: publish-itqan-6-8-9
+jobs:
+  publish:
+    if: github.repository == 'hazem-iqra/itqan-academy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact APK in the draft release, then publish it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v6.8.9
+          apk=Itqan-English-Academy-6.8.9.apk
+          expected=a54e05a61c0122e1f5fa3ba9cdcc771a7a7c244a23c5ee1b05ba46d1dd658ff0
+          dir=$(mktemp -d)
+          cd "$dir"
+          gh release view "$tag" --repo "$repo" --json isDraft,assets > draft.json
+          jq -e '.isDraft and ((.assets | map(.name) | sort) == ["itqan-6.8.9-transfer.part-00","itqan-6.8.9-transfer.part-01","itqan-6.8.9-transfer.part-02"])' draft.json
+          gh release download "$tag" --repo "$repo" --pattern 'itqan-6.8.9-transfer.part-*' --dir "$dir"
+          cat itqan-6.8.9-transfer.part-{00,01,02} > "$apk"
+          test "$(stat -c '%s' "$apk")" = 59692132
+          printf '%s  %s\n' "$expected" "$apk" | sha256sum -c
+          gh release upload "$tag" "$apk" --repo "$repo"
+          mkdir verify
+          gh release download "$tag" --repo "$repo" --pattern "$apk" --dir verify
+          printf '%s  %s\n' "$expected" "verify/$apk" | sha256sum -c
+          for part in 00 01 02; do
+            gh release delete-asset "$tag" "itqan-6.8.9-transfer.part-$part" --repo "$repo" --yes
+          done
+          gh release view "$tag" --repo "$repo" --json isDraft,assets | jq -e --arg name "$apk" '.isDraft and ((.assets | map(.name)) == [$name]) and (.assets[0].size == 59692132)'
+          gh release edit "$tag" --repo "$repo" --draft=false --target "$GITHUB_SHA"
+          gh release view "$tag" --repo "$repo" --json isDraft,url,assets | jq -e --arg name "$apk" 'select(.isDraft == false and (.assets | length) == 1 and .assets[0].name == $name) | {release:.url, apk:.assets[0].url}'
