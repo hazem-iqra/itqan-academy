@@ -1,0 +1,77 @@
+name: Publish verified Itqan 6.8.9 APK
+on:
+  workflow_dispatch:
+    inputs:
+      update_url:
+        description: 'Authorized download page for the Academy update'
+        type: string
+        required: true
+permissions:
+  contents: write
+concurrency: publish-itqan-6-8-9
+jobs:
+  publish:
+    if: github.repository == 'hazem-iqra/itqan-academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Download the approved public update and verify it
+        shell: bash
+        env:
+          UPDATE_URL: ${{ inputs.update_url }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$UPDATE_URL"
+          mkdir -p /tmp/itqan-release
+          cd /tmp/itqan-release
+          npm install --no-audit --no-fund --ignore-scripts playwright@1.57.0
+          cat > get-update.cjs <<'JS'
+          const { chromium } = require('playwright');
+          (async () => {
+            const browser = await chromium.launch({channel: 'chrome', headless: true, args: ['--no-sandbox']});
+            try {
+              const context = await browser.newContext({viewport:{width:390,height:844},locale:'ar-SA',isMobile:true,hasTouch:true,acceptDownloads:true});
+              const page = await context.newPage();
+              const url = new URL(process.env.UPDATE_URL);
+              if (url.origin !== 'https://files.instinct.com' || !/^\/[a-z0-9-]+$/.test(url.pathname) || url.search || url.hash) throw new Error('Unexpected download URL');
+              await page.goto(url.href, {waitUntil:'domcontentloaded',timeout:30000});
+              const button = page.frameLocator('iframe').getByRole('link', {name: 'نزّل تحديث إتقان'});
+              await button.waitFor({timeout:20000});
+              await page.evaluate('document.fonts.ready');
+              await button.scrollIntoViewIfNeeded();
+              const promise = new Promise((resolve,reject)=>{
+                const timer = setTimeout(()=>reject(new Error('Public download did not start')),30000);
+                context.on('page', tab=>tab.on('download', value=>{clearTimeout(timer);resolve(value)}));
+                page.on('download', value=>{clearTimeout(timer);resolve(value)});
+              });
+              await button.click();
+              const download=await promise;
+              await download.saveAs('Itqan-English-Academy-6.8.9.zip');
+              if (await download.failure()) throw new Error('Download failed');
+            } finally { await browser.close(); }
+          })().catch(err=>{ console.error(err.message); process.exitCode=1; });
+          JS
+          node get-update.cjs
+          test "$(stat -c '%s' Itqan-English-Academy-6.8.9.zip)" = 54816284
+          echo '2771153b193c09145b6521d18a02b40417503f79b371acb973ff7994cb46a54a  Itqan-English-Academy-6.8.9.zip' | sha256sum -c
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          name='Itqan-English-Academy-6.8.9'
+          with ZipFile(name+'.zip') as z:
+              assert z.namelist()==[name+'.apk'] and z.testzip() is None
+              Path(name+'.apk').write_bytes(z.read(name+'.apk'))
+          PY
+          test "$(stat -c '%s' Itqan-English-Academy-6.8.9.apk)" = 59692132
+          echo 'a54e05a61c0122e1f5fa3ba9cdcc771a7a7c244a23c5ee1b05ba46d1dd658ff0  Itqan-English-Academy-6.8.9.apk' | sha256sum -c
+      - name: Publish the exact signed APK as a release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v6.8.9 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="Itqan-English-Academy-6.8.9.apk") | .name' | grep -qx Itqan-English-Academy-6.8.9.apk; then
+            echo 'Release asset already exists; no change made.'
+            exit 0
+          fi
+          gh release create v6.8.9 '/tmp/itqan-release/Itqan-English-Academy-6.8.9.apk' --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'أكاديمية إتقان 6.8.9' --notes 'تطبيق أندرويد. البصمة SHA-256: a54e05a61c0122e1f5fa3ba9cdcc771a7a7c244a23c5ee1b05ba46d1dd658ff0'
